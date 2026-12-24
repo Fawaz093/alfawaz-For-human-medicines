@@ -16,6 +16,6 @@ The `Google Drive bidirectional sync` workflow synchronizes the linked Drive fol
 - If both sides changed a file, rclone keeps conflict copies with a `conflict` suffix for review.
 - The first run establishes the bisync baseline and prefers the newer copy when resolving existing same-name files; a numbered conflict copy is retained.
 - Bisync state is stored in the Actions cache so scheduled runs can detect changes and deletions. If that cache is evicted, the next run re-establishes the baseline.
-- The default 50% maximum-delete guard remains enabled; a run aborts rather than applying a very large deletion batch. Review the run before retrying.
-- This repository is public. Every file synchronized from Drive becomes publicly accessible here. GitHub blocks individual files larger than 100 MiB; keep large assets in Drive only.
+- The 50% maximum-delete guard remains enabled; a run aborts rather than applying a very large deletion batch. Review the run before retrying.
+- This repository is public. Every file synchronized from Drive becomes publicly accessible here. GitHub rejects individual files larger than 100 MB; keep large assets in Drive only.
 - Google-native documents may be exported to Office formats by rclone. Review the first run for expected names and formats.

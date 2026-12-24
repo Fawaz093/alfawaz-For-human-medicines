@@ -28,7 +28,7 @@ jobs:
 
       - name: Restore bisync state
         id: state-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/rclone-bisync
           key: rclone-bisync-main-${{ github.run_id }}
@@ -53,6 +53,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes rclone
+          rclone help bisync >/dev/null
 
       - name: Write service account credentials
         if: steps.credentials.outputs.ready == 'true'
@@ -79,6 +80,7 @@ jobs:
             --conflict-loser num
             --conflict-suffix conflict
             --max-delete 50%
+            --recover
           )
           if [ -z "$STATE_CACHE_KEY" ]; then
             echo "No previous bisync state; establishing a baseline and preferring newer files."
@@ -90,9 +92,9 @@ jobs:
       - name: Check GitHub file-size limits
         if: steps.credentials.outputs.ready == 'true'
         run: |
-          large_file=$(find drive-sync -type f -size +100M -print -quit)
+          large_file=$(find drive-sync -type f -size +100000000c -print -quit)
           if [ -n "$large_file" ]; then
-            echo "::error::GitHub rejects files larger than 100 MiB: $large_file"
+            echo "::error::GitHub rejects files larger than 100 MB: $large_file"
             exit 1
           fi
 
@@ -109,3 +111,10 @@ jobs:
           fi
           git commit -m "Sync Google Drive files"
           git push
+
+      - name: Save updated bisync state
+        if: steps.credentials.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rclone-bisync
+          key: rclone-bisync-main-${{ github.run_id }}
