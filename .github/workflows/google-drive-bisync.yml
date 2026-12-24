@@ -1,0 +1,111 @@
+name: Google Drive bidirectional sync
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: google-drive-bisync-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare bisync state directory
+        run: mkdir -p "${RUNNER_TEMP}/rclone-bisync"
+
+      - name: Restore bisync state
+        id: state-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/rclone-bisync
+          key: rclone-bisync-main-${{ github.run_id }}
+          restore-keys: |
+            rclone-bisync-main-
+
+      - name: Check Google Drive credentials
+        id: credentials
+        env:
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$GDRIVE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::warning::Set the GDRIVE_SERVICE_ACCOUNT_JSON repository secret to enable Drive sync."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$GDRIVE_SERVICE_ACCOUNT_JSON" | jq -e '.client_email and .private_key and .type == "service_account"' >/dev/null
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install rclone
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes rclone
+
+      - name: Write service account credentials
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          install -m 600 /dev/null "${RUNNER_TEMP}/drive-service-account.json"
+          printf '%s' "$GDRIVE_SERVICE_ACCOUNT_JSON" > "${RUNNER_TEMP}/drive-service-account.json"
+
+      - name: Synchronize Drive and repository
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          GDRIVE_FOLDER_ID: 1N8sKAZHjal2K73u4HgsaXOCnDwX0rrOg
+          SERVICE_ACCOUNT_FILE: ${{ runner.temp }}/drive-service-account.json
+          BISYNC_WORKDIR: ${{ runner.temp }}/rclone-bisync
+          STATE_CACHE_KEY: ${{ steps.state-cache.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          mkdir -p drive-sync
+          args=(
+            --drive-service-account-file "$SERVICE_ACCOUNT_FILE"
+            --drive-root-folder-id "$GDRIVE_FOLDER_ID"
+            --workdir "$BISYNC_WORKDIR"
+            --conflict-loser num
+            --conflict-suffix conflict
+            --max-delete 50%
+          )
+          if [ -z "$STATE_CACHE_KEY" ]; then
+            echo "No previous bisync state; establishing a baseline and preferring newer files."
+            rclone bisync ./drive-sync :drive: "${args[@]}" --resync --resync-mode newer
+          else
+            rclone bisync ./drive-sync :drive: "${args[@]}"
+          fi
+
+      - name: Check GitHub file-size limits
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          large_file=$(find drive-sync -type f -size +100M -print -quit)
+          if [ -n "$large_file" ]; then
+            echo "::error::GitHub rejects files larger than 100 MiB: $large_file"
+            exit 1
+          fi
+
+      - name: Commit repository-side changes
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all -- drive-sync/
+          if git diff --cached --quiet; then
+            echo "No repository changes to commit."
+            exit 0
+          fi
+          git commit -m "Sync Google Drive files"
+          git push
